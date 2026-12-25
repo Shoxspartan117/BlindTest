@@ -24,8 +24,8 @@ async function runTransaction(mode, operation) {
   })
 }
 
-export function saveLocalTrack(questionId, handle) {
-  return runTransaction('readwrite', store => store.put({ questionId, handle, name: handle.name }))
+export function saveLocalTrack(questionId, track) {
+  return runTransaction('readwrite', store => store.put({ ...track, questionId }))
 }
 
 export function listLocalTracks() {
@@ -34,6 +34,31 @@ export function listLocalTracks() {
 
 export function deleteLocalTrack(questionId) {
   return runTransaction('readwrite', store => store.delete(questionId))
+}
+
+export function indexMusicFolder(files) {
+  const tracks = new Map()
+  for (const file of files) {
+    if (!/\.(mp3|flac)$/i.test(file.name)) continue
+    if (!file.webkitRelativePath) {
+      throw new Error('Impossible de lire les chemins du dossier. Sélectionnez un dossier de musiques.')
+    }
+    if (tracks.has(file.webkitRelativePath)) {
+      throw new Error('Le dossier contient plusieurs fichiers avec le même chemin.')
+    }
+    tracks.set(file.webkitRelativePath, file)
+  }
+  if (!tracks.size) throw new Error('Ce dossier ne contient aucun fichier MP3 ou FLAC.')
+  return tracks
+}
+
+export function folderTrackReference(file) {
+  return {
+    name: file.name,
+    relativePath: file.webkitRelativePath,
+    size: file.size,
+    lastModified: file.lastModified,
+  }
 }
 
 export async function validateLocalTrack(file) {
@@ -70,8 +95,21 @@ export async function selectLocalTrack() {
   return handle
 }
 
-export async function readLocalTrack(track) {
+export async function readLocalTrack(track, folderTracks) {
   if (track?.file) return track.file
+  if (track?.relativePath) {
+    if (!folderTracks) {
+      throw new Error('Sélectionnez à nouveau le dossier de musiques avant de lire ce morceau.')
+    }
+    const file = folderTracks.get(track.relativePath)
+    if (!file) {
+      throw new Error('Ce morceau est introuvable dans le dossier sélectionné. Choisissez le bon dossier ou associez à nouveau le fichier.')
+    }
+    if (file.size !== track.size || file.lastModified !== track.lastModified) {
+      throw new Error('Ce fichier a été modifié. Associez-le à nouveau à la question avant de le lire.')
+    }
+    return validateLocalTrack(file)
+  }
   if (!track?.handle) {
     throw new Error('Ce fichier audio est absent de cet appareil. Sélectionnez-le depuis la console administrateur.')
   }

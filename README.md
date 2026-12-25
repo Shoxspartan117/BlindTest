@@ -46,7 +46,7 @@ Console administrateur : `https://shoxspartan117.github.io/BlindTest/admin`
 
 ## Jouer dans une salle
 
-1. Sur ordinateur, ouvre la console avec Chrome ou Edge, puis prépare tes manches et questions. Pour chaque question, sélectionne un fichier MP3 ou FLAC : seul un lien vers ce fichier est mémorisé par le navigateur, sans copier son contenu. Le navigateur peut demander de confirmer l’accès lors d’une prochaine session. Si le fichier est déplacé ou si tu changes d’ordinateur ou de navigateur, sélectionne-le à nouveau.
+1. Sur ordinateur, ouvre la console avec Firefox, Chrome ou Edge. Clique sur **Choisir un dossier de musiques**, puis associe un fichier MP3 ou FLAC de ce dossier à chaque question. Seuls son chemin relatif et ses caractéristiques sont mémorisés dans le navigateur, sans copie du morceau ni envoi à Supabase. Après chaque rechargement ou déconnexion, sélectionne à nouveau le même dossier pour retrouver les associations. Si un fichier est déplacé, renommé ou modifié, associe-le à nouveau à sa question. La liste du dossier est actualisée lors d’une nouvelle sélection.
 2. Branche l’ordinateur administrateur à la sonorisation de la salle. Les joueurs et l’écran public se connectent au site en HTTPS et écoutent la musique dans la salle.
 3. Jusqu’à 80 joueurs rejoignent avec un pseudo et répondent depuis leur téléphone. Les réponses sont verrouillées côté base.
 4. Une question dure exactement 30 secondes. Une réponse correcte rapporte `arrondi(1 000 × temps restant / 30 000 ms)` points ; une réponse incorrecte ou absente rapporte 0. Le chronomètre et les scores utilisent exclusivement l’horloge PostgreSQL.
@@ -54,4 +54,4 @@ Console administrateur : `https://shoxspartan117.github.io/BlindTest/admin`
 
 Le forfait Supabase gratuit annonce 200 connexions Realtime simultanées, ce qui couvre 80 joueurs et les écrans associés, sous réserve des quotas en vigueur. Un projet gratuit peu actif peut être mis en pause. Consulte [les limites Realtime](https://supabase.com/docs/guides/realtime/limits) et [la politique de mise en pause](https://supabase.com/docs/guides/platform/free-project-pausing) avant une partie importante.
 
-Les anciens MP3 déjà enregistrés dans le navigateur restent utilisables. Pour supprimer leur copie du stockage du navigateur, modifie chaque question, sélectionne son fichier sur le PC et enregistre la question. Ne déplace pas le fichier ensuite. Les participants doivent être dans la salle : cette version ne diffuse pas le son aux joueurs distants.
+Les anciens MP3 déjà enregistrés dans le navigateur et les fichiers associés individuellement avec Chrome ou Edge restent utilisables. Pour supprimer la copie d’un ancien MP3 du stockage du navigateur, modifie sa question, sélectionne son fichier dans le dossier et enregistre la question. Les participants doivent être dans la salle : cette version ne diffuse pas le son aux joueurs distants.

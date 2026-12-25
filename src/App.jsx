@@ -7,7 +7,7 @@ import {
   removeQuestion, removeRound, saveQuestion, submitAnswer,
 } from './lib/blindTestApi'
 import { currentRoute, routePath } from './lib/routes'
-import { deleteLocalTrack, listLocalTracks, readLocalTrack, saveLocalTrack, selectLocalTrack } from './lib/localTracks'
+import { deleteLocalTrack, folderTrackReference, indexMusicFolder, listLocalTracks, readLocalTrack, saveLocalTrack, selectLocalTrack, validateLocalTrack } from './lib/localTracks'
 import { supabase, supabaseConfigured } from './lib/supabase'
 import { Header } from './components/Layout'
 
@@ -40,6 +40,7 @@ export default function App() {
   const [notice, setNotice] = useState('')
   const [audioPlaying, setAudioPlaying] = useState(false)
   const [audioProgress, setAudioProgress] = useState(0)
+  const [folderTracks, setFolderTracks] = useState(null)
   const channelRef = useRef(null)
   const audioRef = useRef(null)
   const audioUrlRef = useRef(null)
@@ -230,14 +231,14 @@ export default function App() {
   }, [])
 
   const playLocalTrack = useCallback(async question => {
-    const file = await readLocalTrack(question?.localTrack)
+    const file = await readLocalTrack(question?.localTrack, folderTracks)
     stopLocalAudio()
     const url = URL.createObjectURL(file)
     audioUrlRef.current = url
     audioRef.current.src = url
     await audioRef.current.play()
     setAudioPlaying(true)
-  }, [stopLocalAudio])
+  }, [folderTracks, stopLocalAudio])
 
   useEffect(() => {
     if (raw.phase !== 'playing' && audioStartedForQuestion.current) stopLocalAudio()
@@ -297,6 +298,7 @@ export default function App() {
       return
     }
     setAdminUserId(null)
+    setFolderTracks(null)
     const { data, error: anonymousError } = await supabase.auth.signInAnonymously()
     if (anonymousError) setError(friendlyAuthError(anonymousError))
     else updateSessionUser(data.user.id)
@@ -329,18 +331,29 @@ export default function App() {
     setError('')
     const round = rounds.find(item => item.id === roundId)
     const existing = round?.questions.find(question => question.id === form.id)
-    if (!form.audioHandle && !form.audio) {
+    if (!form.audioHandle && !form.audioPath && !form.audio) {
       throw new Error('Sélectionnez un fichier MP3 ou FLAC avant d’enregistrer la question.')
     }
     const questionId = form.id || newId()
     const sortOrder = existing?.sortOrder ?? round?.questions.length ?? 0
     try {
+      let track
+      if (form.audioPath) {
+        const file = folderTracks?.get(form.audioPath)
+        if (!file || file !== form.selectedFile) {
+          throw new Error('Le dossier a changé. Sélectionnez à nouveau le fichier dans la question.')
+        }
+        await validateLocalTrack(file)
+        track = folderTrackReference(file)
+      } else if (form.audioHandle) {
+        track = { handle: form.audioHandle, name: form.audioHandle.name }
+      }
       await saveQuestion(roundId, {
         ...form,
         id: questionId,
         sortOrder,
       })
-      if (form.audioHandle) await saveLocalTrack(questionId, form.audioHandle)
+      if (track) await saveLocalTrack(questionId, track)
       await loadAdminRounds()
     } catch (err) {
       setError(err.message)
@@ -418,6 +431,8 @@ export default function App() {
           onSaveQuestion={saveQuestionForRound}
           onDeleteQuestion={deleteQuestion}
           onSelectAudio={selectLocalTrack}
+          folderTracks={folderTracks}
+          onSelectFolder={files => setFolderTracks(indexMusicFolder(files))}
           audioEnabled={audioPlaying}
           audioProgress={audioProgress}
           error={error}

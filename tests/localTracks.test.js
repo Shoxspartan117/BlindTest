@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readLocalTrack, selectLocalTrack, validateLocalTrack } from '../src/lib/localTracks.js'
+import { folderTrackReference, indexMusicFolder, readLocalTrack, selectLocalTrack, validateLocalTrack } from '../src/lib/localTracks.js'
 
 function fileWith(bytes, size = bytes.length) {
   return {
@@ -47,6 +47,28 @@ test('reports a moved file and validates its current content', async () => {
   await assert.rejects(readLocalTrack({ handle }), /introuvable/)
   handle.getFile = async () => fileWith([0x00, 0x01, 0x02, 0x03])
   await assert.rejects(readLocalTrack({ handle }), /MP3 ou FLAC/)
+})
+
+test('indexes audio files by their full relative path and restores a saved reference', async () => {
+  const first = { ...fileWith([0x66, 0x4c, 0x61, 0x43]), name: 'track.flac', webkitRelativePath: 'Musique/A/track.flac', lastModified: 123 }
+  const second = { ...first, webkitRelativePath: 'Musique/B/track.flac' }
+  const folder = indexMusicFolder([first, second, { name: 'notes.txt' }])
+  assert.equal(folder.size, 2)
+  const reference = folderTrackReference(second)
+  assert.equal('file' in reference, false)
+  const reopened = indexMusicFolder([{ ...first }, { ...second }])
+  assert.equal((await readLocalTrack(reference, reopened)).webkitRelativePath, 'Musique/B/track.flac')
+})
+
+test('reports missing, changed and invalid folder selections', async () => {
+  const file = { ...fileWith([0x49, 0x44, 0x33, 0x04]), webkitRelativePath: 'Musique/track.mp3', lastModified: 123 }
+  const reference = folderTrackReference(file)
+  await assert.rejects(readLocalTrack(reference, null), /Sélectionnez à nouveau le dossier/)
+  await assert.rejects(readLocalTrack(reference, new Map()), /introuvable/)
+  await assert.rejects(readLocalTrack(reference, indexMusicFolder([{ ...file, lastModified: 124 }])), /modifié/)
+  assert.throws(() => indexMusicFolder([{ name: 'notes.txt' }]), /aucun fichier MP3 ou FLAC/)
+  assert.throws(() => indexMusicFolder([{ ...file, webkitRelativePath: '' }]), /chemins/)
+  assert.throws(() => indexMusicFolder([file, file]), /même chemin/)
 })
 
 test('selects a validated reference and treats picker cancellation as cancellation', async () => {
