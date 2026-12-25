@@ -1,8 +1,9 @@
 import { Disc3 } from 'lucide-react'
 import { ConnectionStatus } from './DesignSystem'
+import { routePath } from '../lib/routes'
 
 export function Brand({ subtitle = 'Musique · Ensemble · En direct' }) {
-  return <a href="/" className="inline-flex items-center gap-3 text-white no-underline">
+  return <a href={routePath()} className="inline-flex items-center gap-3 text-white no-underline">
     <span className="grid h-10 w-10 place-items-center rounded-full border border-white"><Disc3 size={20} strokeWidth={1.3} /></span>
     <span><span className="block text-xs font-semibold tracking-[0.2em]">BLIND TEST</span><span className="mt-1 block text-[9px] uppercase tracking-[0.14em] text-muted">{subtitle}</span></span>
   </a>

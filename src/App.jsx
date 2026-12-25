@@ -1,253 +1,419 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { io } from 'socket.io-client'
-import Player from './pages/Player'
 import Admin from './pages/Admin'
+import Player from './pages/Player'
 import PublicScreen from './pages/PublicScreen'
+import {
+  adminAction, createRound, isAdmin, joinGame, loadRounds, refreshGame,
+  removeQuestion, removeRound, saveQuestion, submitAnswer,
+} from './lib/blindTestApi'
+import { currentRoute, routePath } from './lib/routes'
+import { deleteLocalTrack, getLocalTrack, listLocalTracks, saveLocalTrack, validateLocalTrack } from './lib/localTracks'
+import { supabase, supabaseConfigured } from './lib/supabase'
+import { Header } from './components/Layout'
 
-const initialState = { phase: 'lobby', leaderboard: [], durationMs: 30000 }
-const messages = {
-  unauthorized: 'Mot de passe incorrect ou session expirée.',
-  rate_limited: 'Trop de tentatives. Veuillez réessayer plus tard.',
-  too_many_sessions: 'Trop de sessions administrateur sont ouvertes.',
-  invalid_name: 'Choisissez un pseudo valide.',
-  name_taken: 'Ce pseudo est déjà utilisé.',
-  room_full: 'La partie est complète.',
-  invalid_resume_token: 'Votre session a expiré. Rejoignez à nouveau la partie.',
-  not_playing: 'La question est terminée.',
-  already_answered: 'Votre réponse est déjà enregistrée.',
-  already_played: 'Cette question a déjà été jouée. Réinitialisez la partie pour la rejouer.',
-  question_in_progress: 'Une question est déjà en cours.',
-  reset_required: 'Réinitialisez la partie avant de modifier les questions.',
-  game_finished: 'La partie est terminée. Réinitialisez-la pour recommencer.',
-  invalid_rounds: 'Vérifiez la question, ses quatre réponses et son fichier MP3.',
-  invalid_mp3: 'Le fichier sélectionné ne semble pas être un MP3 valide.',
-  invalid_upload: 'Fichier invalide ou trop volumineux (15 Mio maximum).',
-}
-const messageFor = code => messages[code] || `Une erreur est survenue (${code || 'connexion'}).`
-const newId = () => `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`
+const initialState = { phase: 'lobby', leaderboard: [], durationMs: 30000, player: null }
+const page = currentRoute()
+const newId = () => crypto.randomUUID()
 
-async function request(path, { token, method = 'GET', body } = {}) {
-  const headers = {}
-  if (token) headers.Authorization = `Bearer ${token}`
-  if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
-  const response = await fetch(path, { method, headers, body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body) })
-  const result = await response.json()
-  if (response.status === 401 && token) {
-    sessionStorage.removeItem('btl-admin')
-    window.dispatchEvent(new Event('btl-admin-expired'))
-  }
-  if (!response.ok) throw new Error(messageFor(result.error))
-  return result
+function friendlyAuthError(error) {
+  if (error?.message?.includes('Invalid login credentials')) return 'Adresse e-mail ou mot de passe incorrect.'
+  if (error?.message?.includes('Anonymous sign-ins are disabled')) return 'Activez la connexion anonyme dans Supabase Authentication → Providers.'
+  return error?.message || 'Connexion impossible. Vérifiez la configuration Supabase.'
 }
 
-function toUiRounds(rounds) {
-  return rounds.map(round => ({ id: round.id, name: round.title, questions: round.questions.map(question => ({
-    id: question.id, text: question.prompt, answers: question.choices, correctIndex: question.correctIndex, audio: question.trackId,
-  })) }))
-}
-
-function toServerRounds(rounds) {
-  return rounds.map(round => ({ id: round.id, title: round.name, questions: round.questions.map(question => ({
-    id: question.id, prompt: question.text, choices: question.answers, correctIndex: question.correctIndex, trackId: question.audio,
-  })) }))
+function ErrorPage() {
+  return <div className="min-h-screen"><Header connected={false} label="Configuration requise" /><main className="mx-auto max-w-xl px-6 py-20"><p className="eyebrow">Configuration requise</p><h1 className="mt-4 text-4xl font-light">Connectez Supabase.</h1><p className="mt-5 text-sm leading-7 text-muted">Ajoutez les variables VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY au workflow GitHub Pages, puis relancez la publication.</p><p className="mt-5 text-sm leading-7 text-muted">Les migrations SQL et les étapes de création de l’administrateur sont décrites dans README.md.</p></main></div>
 }
 
 export default function App() {
-  const page = window.location.pathname.replace(/\/+$/, '') || '/'
   const [connected, setConnected] = useState(false)
+  const [realtimeReady, setRealtimeReady] = useState(false)
+  const [userId, setUserId] = useState(null)
+  const [authorized, setAuthorized] = useState(false)
   const [raw, setRaw] = useState(initialState)
   const [clockOffset, setClockOffset] = useState(0)
   const [now, setNow] = useState(Date.now())
-  const [playerId, setPlayerId] = useState(null)
   const [answer, setAnswer] = useState(null)
-  const [token, setToken] = useState(() => sessionStorage.getItem('btl-admin') || '')
   const [rounds, setRounds] = useState([])
+  const [onlineIds, setOnlineIds] = useState(() => new Set())
   const [error, setError] = useState('')
-  const [audioEnabled, setAudioEnabled] = useState(false)
+  const [audioPlaying, setAudioPlaying] = useState(false)
   const [audioProgress, setAudioProgress] = useState(0)
-  const socketRef = useRef(null)
+  const channelRef = useRef(null)
   const audioRef = useRef(null)
-  const audioStateRef = useRef(null)
-  const gameStateRef = useRef(initialState)
-  const offsetRef = useRef(0)
-  const tokenRef = useRef(token)
-  const previousQuestion = useRef('')
-  const clockCalibrated = useRef(false)
-  tokenRef.current = token
-  offsetRef.current = clockOffset
+  const audioUrlRef = useRef(null)
+  const audioStartedForQuestion = useRef(false)
 
-  const receiveState = useCallback(state => {
-    if (!clockCalibrated.current && typeof state.serverNow === 'number') setClockOffset(Date.now() - state.serverNow)
-    const key = state.question ? `${state.question.roundId}:${state.question.id}` : ''
-    if (key !== previousQuestion.current) { previousQuestion.current = key; setAnswer(null) }
+  const receiveState = useCallback((state, startTime = Date.now(), endTime = Date.now()) => {
+    if (typeof state.serverNow === 'number') setClockOffset((startTime + endTime) / 2 - state.serverNow)
     setRaw(state)
+    setAnswer(state.myAnswerIndex ?? null)
+  }, [])
+
+  const refresh = useCallback(async () => {
+    const startTime = Date.now()
+    const state = await refreshGame()
+    const endTime = Date.now()
+    receiveState(state, startTime, endTime)
+    return state
+  }, [receiveState])
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 200)
+    return () => clearInterval(timer)
   }, [])
 
   useEffect(() => {
-    const socket = io()
-    socketRef.current = socket
-    socket.on('state', receiveState)
-    socket.on('connect', () => {
-      setConnected(true)
-      const saved = sessionStorage.getItem('btl-player')
-      if (!saved || page !== '/') return
-      socket.timeout(8000).emit('join', { resumeToken: saved }, (err, result) => {
-        if (err) { setError('Impossible de reprendre la partie.'); return }
-        if (!result.ok) { sessionStorage.removeItem('btl-player'); setPlayerId(null); setError(messageFor(result.error)); return }
-        setPlayerId(result.playerId)
-        receiveState(result.state)
-        if (result.answered) setAnswer(result.answerIndex ?? -1)
-        setError('')
-      })
-    })
-    socket.on('disconnect', () => { clockCalibrated.current = false; setConnected(false) })
-    socket.on('session_replaced', () => { sessionStorage.removeItem('btl-player'); setPlayerId(null); setAnswer(null); setError('Votre session a été ouverte ailleurs.') })
-    return () => { socket.disconnect(); socketRef.current = null }
-  }, [page, receiveState])
-
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 200); return () => clearInterval(timer) }, [])
-
-  useEffect(() => {
-    if (!connected) return
+    if (!supabaseConfigured) return undefined
     let active = true
-    async function calibrate() {
-      const start = Date.now()
-      try {
-        const state = await request('/api/state')
-        const end = Date.now()
-        if (active && typeof state.serverNow === 'number') {
-          clockCalibrated.current = true
-          setClockOffset((start + end) / 2 - state.serverNow)
-        }
-      } catch (err) { console.warn('Synchronisation de l’horloge impossible :', err.message) }
-    }
-    calibrate()
-    const timer = setInterval(calibrate, 15000)
-    return () => { active = false; clearInterval(timer) }
-  }, [connected])
+    const { data: authSubscription } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUserId(session?.user?.id || null)
+      setAuthorized(false)
+    })
 
-  useEffect(() => {
-    const expire = () => { setToken(''); setRounds([]); setError('Session administrateur expirée. Reconnectez-vous.') }
-    window.addEventListener('btl-admin-expired', expire)
-    return () => window.removeEventListener('btl-admin-expired', expire)
+    async function initializeAuth() {
+      const { data, error: sessionError } = await supabase.auth.getSession()
+      if (!active) return
+      if (sessionError) throw sessionError
+      if (data.session) {
+        setUserId(data.session.user.id)
+        return
+      }
+      const { data: anonymous, error: anonymousError } = await supabase.auth.signInAnonymously()
+      if (anonymousError) throw anonymousError
+      if (active) setUserId(anonymous.user.id)
+    }
+
+    initializeAuth().catch(err => setError(friendlyAuthError(err)))
+    return () => {
+      active = false
+      authSubscription.subscription.unsubscribe()
+    }
   }, [])
 
   useEffect(() => {
-    if (!token || page !== '/admin') return
-    request('/api/admin/rounds', { token }).then(result => setRounds(toUiRounds(result.rounds))).catch(err => { setError(err.message); setToken(''); sessionStorage.removeItem('btl-admin') })
-  }, [token, page])
+    if (!userId) return undefined
+    let active = true
+    const channel = supabase.channel('blind-test-live', {
+      config: { presence: { key: userId } },
+    })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'blind_test_control' }, () => {
+        refresh().catch(err => setError(err.message))
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'blind_test_players' }, () => {
+        refresh().catch(err => setError(err.message))
+      })
+      .on('presence', { event: 'sync' }, () => {
+        const states = channel.presenceState()
+        const players = Object.values(states).flat().map(presence => presence.playerId).filter(Boolean)
+        setOnlineIds(new Set(players))
+      })
+
+    channelRef.current = channel
+    channel.subscribe(status => {
+      if (!active) return
+      const ready = status === 'SUBSCRIBED'
+      setConnected(ready)
+      setRealtimeReady(ready)
+      if (ready) refresh().catch(err => setError(err.message))
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        setError('Connexion temps réel Supabase interrompue. Vérifiez Realtime et réessayez.')
+      }
+    })
+
+    return () => {
+      active = false
+      setConnected(false)
+      setRealtimeReady(false)
+      channelRef.current = null
+      supabase.removeChannel(channel)
+    }
+  }, [userId, refresh])
+
+  useEffect(() => {
+    if (!realtimeReady || page !== '' || !raw.player?.id) return
+    channelRef.current?.track({ playerId: raw.player.id })
+      .catch(err => setError(`Présence temps réel indisponible : ${err.message}`))
+  }, [realtimeReady, raw.player?.id])
+
+  useEffect(() => {
+    if (!userId) return
+    let active = true
+    isAdmin()
+      .then(value => { if (active) setAuthorized(value) })
+      .catch(err => { if (active) setError(err.message) })
+    return () => { active = false }
+  }, [userId])
+
+  const loadAdminRounds = useCallback(async () => {
+    const [savedRounds, localTracks] = await Promise.all([loadRounds(), listLocalTracks()])
+    const trackNames = new Map(localTracks.map(track => [track.questionId, track.name]))
+    const hydrated = savedRounds.map(round => ({
+      ...round,
+      questions: round.questions.map(question => ({
+        ...question,
+        audio: trackNames.get(question.id) || '',
+      })),
+    }))
+    setRounds(hydrated)
+    return hydrated
+  }, [])
+
+  useEffect(() => {
+    if (!authorized || page !== 'admin') return
+    loadAdminRounds().catch(err => setError(err.message))
+  }, [authorized, page, loadAdminRounds])
+
+  useEffect(() => {
+    if (!userId || (page !== 'admin' && page !== 'public') || raw.phase !== 'playing') return
+    const timer = setInterval(() => {
+      refresh().catch(err => setError(err.message))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [userId, raw.phase, page, refresh])
 
   const game = useMemo(() => ({
     name: raw.question?.roundTitle || 'Blind Test Live',
     status: raw.phase === 'reveal' ? 'revealed' : raw.phase,
-    question: raw.question ? { id: raw.question.id, text: raw.question.prompt, answers: raw.question.choices } : null,
+    question: raw.question ? {
+      id: raw.question.id,
+      text: raw.question.prompt,
+      answers: raw.question.choices,
+    } : null,
     correctIndex: raw.question?.correctIndex,
     questionNumber: raw.questionNumber,
     totalQuestions: raw.totalQuestions,
-    playerCount: raw.leaderboard.filter(item => item.connected).length,
+    playerCount: onlineIds.size,
     answerCount: raw.answerCount || 0,
-    leaderboard: raw.leaderboard,
-    audioPlaying: raw.audio?.status === 'playing',
-  }), [raw])
-  const remaining = raw.phase === 'playing' && raw.question ? Math.min(raw.durationMs / 1000, Math.max(0, (raw.question.endsAt - (now - clockOffset)) / 1000)) : 0
-  const entry = raw.leaderboard.find(item => item.id === playerId)
-  const player = playerId && entry ? { ...entry, answer } : null
+    leaderboard: (raw.leaderboard || []).map(player => ({
+      ...player,
+      connected: onlineIds.has(player.id),
+    })),
+    audioPlaying,
+  }), [raw, onlineIds, audioPlaying])
 
-  audioStateRef.current = raw.audio
-  gameStateRef.current = raw
-  useEffect(() => {
+  const remaining = raw.phase === 'playing' && raw.question
+    ? Math.min(raw.durationMs / 1000, Math.max(0, (raw.question.endsAt - (now - clockOffset)) / 1000))
+    : 0
+  const player = raw.player ? { ...raw.player, answer } : null
+
+  const stopLocalAudio = useCallback(() => {
     const audio = audioRef.current
-    if (!audio || !audioEnabled) return
-    function syncAudio() {
-      const state = audioStateRef.current
-      const currentGame = gameStateRef.current
-      if (!state?.trackId || state.status !== 'playing' || (currentGame.phase === 'playing' && Date.now() - offsetRef.current >= currentGame.question.endsAt)) { audio.pause(); return }
-      const url = `/api/tracks/${encodeURIComponent(state.trackId)}`
-      if (audio.getAttribute('src') !== url) audio.src = url
-      const target = Math.max(0, (state.positionMs + Math.max(0, Date.now() - offsetRef.current - state.updatedAt)) / 1000)
-      if (Number.isFinite(audio.duration) && target >= audio.duration) { audio.pause(); return }
-      if (Number.isFinite(audio.duration) && Math.abs(audio.currentTime - target) > 0.8) audio.currentTime = target
-      if (audio.paused) audio.play().catch(() => { setAudioEnabled(false); setError('La lecture audio a été bloquée. Activez le son pour réessayer.') })
-      if (Number.isFinite(audio.duration) && audio.duration > 0) setAudioProgress(target / audio.duration)
+    if (audio) {
+      audio.pause()
+      audio.currentTime = 0
+      audio.removeAttribute('src')
+      audio.load()
     }
-    syncAudio()
-    audio.addEventListener('loadedmetadata', syncAudio)
-    const interval = setInterval(syncAudio, 1000)
-    return () => { clearInterval(interval); audio.removeEventListener('loadedmetadata', syncAudio); audio.pause() }
-  }, [audioEnabled, raw.audio?.trackId, raw.audio?.status, raw.audio?.positionMs, raw.audio?.updatedAt])
+    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current)
+    audioUrlRef.current = null
+    audioStartedForQuestion.current = false
+    setAudioPlaying(false)
+    setAudioProgress(0)
+  }, [])
 
-  function enableAudio() {
+  const playLocalTrack = useCallback(async question => {
+    const savedTrack = question?.id ? await getLocalTrack(question.id) : null
+    if (!savedTrack?.file) {
+      throw new Error('Ce MP3 est absent de cet appareil. Ajoutez-le à nouveau depuis la console administrateur.')
+    }
+    stopLocalAudio()
+    const url = URL.createObjectURL(savedTrack.file)
+    audioUrlRef.current = url
+    audioRef.current.src = url
+    await audioRef.current.play()
+    setAudioPlaying(true)
+  }, [stopLocalAudio])
+
+  useEffect(() => {
+    if (raw.phase !== 'playing' && audioStartedForQuestion.current) stopLocalAudio()
+    if (raw.phase === 'playing' && remaining <= 0 && audioStartedForQuestion.current) stopLocalAudio()
+  }, [raw.phase, remaining, stopLocalAudio])
+
+  async function join(name) {
     setError('')
-    const audio = audioRef.current
-    const state = audioStateRef.current
-    if (state?.trackId && state.status === 'playing') {
-      audio.src = `/api/tracks/${encodeURIComponent(state.trackId)}`
-      audio.play().then(() => setAudioEnabled(true)).catch(() => setError('La lecture audio a été bloquée. Vérifiez le son de votre appareil.'))
-    } else setAudioEnabled(true)
+    try {
+      await joinGame(name)
+      await refresh()
+    } catch (err) {
+      setError(err.message)
+    }
   }
-  function join(name) {
-    setError('')
-    socketRef.current.timeout(8000).emit('join', { name }, (err, result) => {
-      if (err) { setError('Connexion interrompue. Réessayez.'); return }
-      if (!result.ok) { setError(messageFor(result.error)); return }
-      sessionStorage.setItem('btl-player', result.resumeToken)
-      setPlayerId(result.playerId)
-      receiveState(result.state)
-      setAnswer(result.answered ? result.answerIndex ?? -1 : null)
-      enableAudio()
-    })
-  }
-  function submitAnswer(index) {
-    if (!raw.question || answer != null) return
-    setError('')
+
+  async function answerQuestion(index) {
+    if (answer != null) return
     setAnswer(index)
-    socketRef.current.timeout(8000).emit('answer', { roundId: raw.question.roundId, questionId: raw.question.id, index }, (err, result) => {
-      if (err) { setError('Réponse non confirmée. Vérifiez votre connexion.'); return }
-      if (!result.ok) { setError(messageFor(result.error)); if (result.error !== 'already_answered') setAnswer(null); return }
-    })
-  }
-  async function login(password) {
     setError('')
-    try { const result = await request('/api/admin/login', { method: 'POST', body: { password } }); sessionStorage.setItem('btl-admin', result.token); setToken(result.token) }
-    catch (err) { setError(err.message) }
+    try {
+      await submitAnswer(index)
+      await refresh()
+    } catch (err) {
+      setAnswer(null)
+      setError(err.message)
+    }
   }
-  async function logout() {
-    try { await request('/api/admin/logout', { method: 'POST', token }); sessionStorage.removeItem('btl-admin'); setToken(''); setRounds([]); setError('') }
-    catch (err) { setError(err.message) }
-  }
-  async function saveRounds(next) {
-    await request('/api/admin/rounds', { method: 'PUT', token: tokenRef.current, body: { rounds: toServerRounds(next) } })
-    setRounds(next)
+
+  async function login(email, password) {
     setError('')
-  }
-  async function run(task) { try { await task(); setError('') } catch (err) { setError(err.message) } }
-  function saveRound(name) { return run(() => saveRounds([...rounds, { id: newId(), name, questions: [] }])) }
-  function deleteRound(id) { if (window.confirm('Supprimer cette manche et toutes ses questions ?')) return run(() => saveRounds(rounds.filter(round => round.id !== id))) }
-  function saveQuestion(roundId, form) {
-    if (!form.audio) return Promise.reject(new Error('Ajoutez un fichier MP3 avant d’enregistrer.'))
-    const question = { ...form, id: form.id || newId() }
-    const next = rounds.map(round => round.id !== roundId ? round : { ...round, questions: form.id ? round.questions.map(item => item.id === form.id ? question : item) : [...round.questions, question] })
-    return saveRounds(next)
-  }
-  function deleteQuestion(roundId, questionId) {
-    if (window.confirm('Supprimer cette question ?')) return run(() => saveRounds(rounds.map(round => round.id !== roundId ? round : { ...round, questions: round.questions.filter(question => question.id !== questionId) })))
-  }
-  async function upload(file) {
-    const body = new FormData()
-    body.append('file', file)
-    return (await request('/api/admin/tracks', { method: 'POST', token, body })).trackId
-  }
-  function action(kind, question) {
-    return run(async () => {
-      if (kind === 'start') {
-        const round = rounds.find(item => item.questions.some(candidate => candidate.id === question.id))
-        await request('/api/admin/start', { method: 'POST', token, body: { roundId: round.id, questionId: question.id } })
-      } else {
-        const routes = { reveal: 'reveal', leaderboard: 'leaderboard', finish: 'finish', reset: 'reset', play: 'audio/play', pause: 'audio/pause', stopAudio: 'audio/stop' }
-        await request(`/api/admin/${routes[kind]}`, { method: 'POST', token, body: kind === 'play' ? { trackId: question.audio } : {} })
+    const { data, error: loginError } = await supabase.auth.signInWithPassword({ email, password })
+    if (loginError) {
+      setError(friendlyAuthError(loginError))
+      return
+    }
+    setUserId(data.user.id)
+    try {
+      if (!(await isAdmin())) {
+        await supabase.auth.signOut()
+        setError('Ce compte Supabase ne figure pas dans la liste des administrateurs.')
+        return
       }
-    })
+      setAuthorized(true)
+    } catch (err) {
+      setError(err.message)
+    }
   }
-  const joinUrl = `${window.location.origin}/`
-  return <><audio ref={audioRef} preload="auto" />{page === '/admin' ? <Admin connected={connected} authorized={!!token} onLogin={login} onLogout={logout} game={game} rounds={rounds} remaining={remaining} onAction={action} onSaveRound={saveRound} onDeleteRound={deleteRound} onSaveQuestion={saveQuestion} onDeleteQuestion={deleteQuestion} onUpload={upload} onEnableAudio={enableAudio} audioEnabled={audioEnabled} audioProgress={audioProgress} error={error} /> : page === '/public' ? <><PublicScreen game={game} remaining={remaining} joinUrl={joinUrl} onEnableAudio={enableAudio} audioEnabled={audioEnabled} />{error && <p role="alert" className="fixed bottom-12 right-5 border border-line bg-panel p-3 text-sm">{error}</p>}</> : <Player connected={connected} game={game} player={player} remaining={remaining} onJoin={join} onAnswer={submitAnswer} onEnableAudio={enableAudio} audioEnabled={audioEnabled} error={error} />}</>
+
+  async function logout() {
+    stopLocalAudio()
+    const { error: logoutError } = await supabase.auth.signOut()
+    if (logoutError) {
+      setError(friendlyAuthError(logoutError))
+      return
+    }
+    setAuthorized(false)
+    const { data, error: anonymousError } = await supabase.auth.signInAnonymously()
+    if (anonymousError) setError(friendlyAuthError(anonymousError))
+    else setUserId(data.user.id)
+  }
+
+  async function saveRound(title) {
+    setError('')
+    try {
+      await createRound(title.trim(), rounds.length)
+      await loadAdminRounds()
+    } catch (err) {
+      setError(err.message)
+      throw err
+    }
+  }
+
+  async function deleteRound(id) {
+    const round = rounds.find(item => item.id === id)
+    try {
+      await removeRound(id)
+      await Promise.all((round?.questions || []).map(question => deleteLocalTrack(question.id)))
+      await loadAdminRounds()
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function saveQuestionForRound(roundId, form) {
+    setError('')
+    const round = rounds.find(item => item.id === roundId)
+    const existing = round?.questions.find(question => question.id === form.id)
+    if (!form.audioFile && !form.audio) {
+      throw new Error('Ajoutez un fichier MP3 local avant d’enregistrer la question.')
+    }
+    const questionId = form.id || newId()
+    const sortOrder = existing?.sortOrder ?? round?.questions.length ?? 0
+    try {
+      const file = await saveQuestion(roundId, {
+        ...form,
+        id: questionId,
+        sortOrder,
+      })
+      if (file) await saveLocalTrack(questionId, file)
+      await loadAdminRounds()
+    } catch (err) {
+      setError(err.message)
+      throw err
+    }
+  }
+
+  async function deleteQuestion(roundId, questionId) {
+    try {
+      await removeQuestion(questionId)
+      await deleteLocalTrack(questionId)
+      await loadAdminRounds()
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function action(kind, question) {
+    setError('')
+    try {
+      if (kind === 'play') {
+        await playLocalTrack(question)
+        return
+      }
+      if (kind === 'pause') {
+        audioRef.current?.pause()
+        setAudioPlaying(false)
+        return
+      }
+      if (kind === 'stopAudio') {
+        stopLocalAudio()
+        return
+      }
+      if (kind === 'start') {
+        await playLocalTrack(question)
+        audioStartedForQuestion.current = true
+      }
+      await adminAction(kind, question?.id)
+      await refresh()
+    } catch (err) {
+      if (kind === 'start') stopLocalAudio()
+      setError(err.message)
+    }
+  }
+
+  const joinUrl = `${window.location.origin}${routePath()}`
+
+  if (!supabaseConfigured) return <ErrorPage />
+
+  return <>
+    <audio
+      ref={audioRef}
+      preload="none"
+      onTimeUpdate={event => {
+        const audio = event.currentTarget
+        setAudioProgress(audio.duration ? audio.currentTime / audio.duration : 0)
+      }}
+      onEnded={() => { setAudioPlaying(false); setAudioProgress(0) }}
+    />
+    {page === 'admin'
+      ? <Admin
+          connected={connected}
+          authorized={authorized}
+          onLogin={login}
+          onLogout={logout}
+          game={game}
+          rounds={rounds}
+          remaining={remaining}
+          onAction={action}
+          onSaveRound={saveRound}
+          onDeleteRound={deleteRound}
+          onSaveQuestion={saveQuestionForRound}
+          onDeleteQuestion={deleteQuestion}
+          onUpload={validateLocalTrack}
+          audioEnabled={audioPlaying}
+          audioProgress={audioProgress}
+          error={error}
+        />
+      : page === 'public'
+        ? <PublicScreen game={game} remaining={remaining} joinUrl={joinUrl} />
+        : <Player
+            connected={connected}
+            game={game}
+            player={player}
+            remaining={remaining}
+            onJoin={join}
+            onAnswer={answerQuestion}
+            error={error}
+          />}
+  </>
 }

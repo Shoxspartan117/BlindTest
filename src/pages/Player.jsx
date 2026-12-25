@@ -3,7 +3,7 @@ import { ArrowRight, Check, Headphones } from 'lucide-react'
 import { AnswerCard, CircularTimer, Leaderboard, MinimalButton, ScoreDisplay } from '../components/DesignSystem'
 import { Header } from '../components/Layout'
 
-export default function Player({ connected, game, player, remaining, onJoin, onAnswer, onEnableAudio, audioEnabled, error }) {
+export default function Player({ connected, game, player, remaining, onJoin, onAnswer, error }) {
   const reduced = useReducedMotion()
   const question = game.question
   const isLive = game.status === 'playing'
@@ -31,7 +31,7 @@ export default function Player({ connected, game, player, remaining, onJoin, onA
         </> : <div className="py-16 text-center"><div className="mx-auto grid h-32 w-32 place-items-center rounded-full border border-line"><Headphones size={35} strokeWidth={1} /></div><h1 className="mt-8 text-3xl font-light">Vous êtes dans la partie.</h1><p className="mt-4 text-sm text-muted">La prochaine question apparaîtra ici.</p></div>}
       </motion.section></AnimatePresence>
       {error && <p role="alert" className="mt-5 text-center text-sm">{error}</p>}
-      <div className="mt-12 flex flex-wrap items-end justify-between gap-5 border-t border-line pt-6"><ScoreDisplay score={player.score} /><button onClick={onEnableAudio} className="min-h-11 border border-line px-4 text-xs text-white hover:border-white">{audioEnabled ? 'Son activé' : 'Activer le son'}</button></div>
+      <div className="mt-12 flex flex-wrap items-end justify-between gap-5 border-t border-line pt-6"><ScoreDisplay score={player.score} /><p className="max-w-xs text-right text-xs leading-5 text-muted">Écoutez la diffusion dans la salle, depuis les haut-parleurs.</p></div>
     </main>}
   </div>
 }

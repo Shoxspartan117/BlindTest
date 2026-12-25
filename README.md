@@ -1,42 +1,57 @@
 # Blind Test Live
 
-Application de blind test en direct : interface joueur, console administrateur et écran public. Le serveur pilote les questions, les scores et la lecture audio ; les interfaces utilisent Socket.IO.
+Blind Test Live utilise GitHub Pages pour l’interface et Supabase pour l’authentification, les questions, les réponses, les scores et la synchronisation en temps réel. Aucun serveur Node.js à héberger et aucun MP3 n’est envoyé à Supabase : les morceaux restent dans IndexedDB sur le navigateur de la console administrateur et sont diffusés par l’ordinateur dans la salle.
 
-## Installation et lancement
+## Configurer Supabase
 
-Installer Node.js 22.12 ou une version supérieure, puis ouvrir PowerShell dans ce dossier :
+Le projet Supabase utilisé par Escape Pornic peut être réutilisé. Les tables de ce jeu sont préfixées `blind_test_` pour éviter les collisions avec les tables existantes.
+
+1. Dans **Authentication → Providers**, activez **Anonymous sign-ins** et **Email**.
+2. Dans **SQL Editor**, exécutez une seule fois le contenu de [`supabase/migrations/20261225000000_blind_test.sql`](supabase/migrations/20261225000000_blind_test.sql).
+3. Dans **Authentication → Users**, créez l’utilisateur administrateur avec son adresse e-mail et un mot de passe fort.
+4. Dans **SQL Editor**, autorisez ce compte comme administrateur en remplaçant l’adresse :
+
+   ```sql
+   insert into public.blind_test_admin_users (user_id)
+   select id from auth.users
+   where lower(email) = lower('admin@example.com')
+   on conflict (user_id) do nothing;
+   ```
+
+5. Dans **Project Settings → API**, copiez l’URL du projet et la clé publique `anon` (ou `publishable`). Ne mettez jamais une clé `service_role` dans le navigateur.
+
+Les réponses correctes et les données de réponse sont protégées par RLS. Le rôle public ne peut ni lire les bonnes réponses pendant la question ni modifier les scores ; une fonction PostgreSQL vérifie l’horodatage serveur et calcule les points. La migration publie les changements de partie et de classement à Realtime. Un appel d’état de l’écran administrateur ou public déclenche la révélation à l’échéance si nécessaire.
+
+## Configurer et publier GitHub Pages
+
+Dans le dépôt `Shoxspartan117/BlindTest`, ouvre **Settings → Secrets and variables → Actions → Variables** et ajoute :
+
+- `VITE_SUPABASE_URL` : URL du projet Supabase ;
+- `VITE_SUPABASE_ANON_KEY` : clé publique `anon` ou `publishable`.
+
+Ces deux valeurs sont publiques dans une application navigateur. Leur sécurité dépend des politiques RLS ; ne publie jamais la clé `service_role` ni le mot de passe administrateur.
+
+Dans **Settings → Pages**, sélectionne **GitHub Actions**. Le workflow `.github/workflows/pages.yml` installe les dépendances, lance les tests, construit la base URL du dépôt et publie `dist/`. Les modifications sur `main` republient le site automatiquement.
+
+Dans Supabase **Authentication → URL Configuration**, règle l’URL du site sur `https://shoxspartan117.github.io/BlindTest/` et ajoute cette adresse aux URL autorisées. Pour tester localement, copie `.env.example` vers `.env.local`, renseigne les mêmes deux valeurs et lance :
 
 ```powershell
 npm ci
-npm run build
-$env:ADMIN_PASSWORD = "choisir-une-phrase-secrete-longue-et-unique"
-npm start
+npm run dev
 ```
 
-Le mot de passe est obligatoire, comporte au moins 12 caractères et ne doit pas être partagé avec les joueurs. Il est à définir à nouveau dans chaque terminal ; ne le mettez pas dans le code. Ouvrir :
+URL du jeu : `https://shoxspartan117.github.io/BlindTest/`  
+Console administrateur : `https://shoxspartan117.github.io/BlindTest/admin`  
+Écran public : `https://shoxspartan117.github.io/BlindTest/public`
 
-- Joueur : `http://localhost:3001/`
-- Administration : `http://localhost:3001/admin`
-- Écran public : `http://localhost:3001/public`
+## Jouer dans une salle
 
-Pour permettre aux téléphones de rejoindre la partie sur un réseau local de confiance, ouvrir l'écran public en utilisant l'adresse réseau du serveur plutôt que `localhost` : le QR code reprend exactement l'adresse affichée. Les appareils doivent pouvoir joindre le port du serveur. Pour un déploiement accessible sur un réseau non fiable, utiliser HTTPS/WSS et un proxy sécurisé ; ne pas exposer le serveur HTTP directement sur Internet.
+1. Connecte-toi à la console et prépare des manches et des questions. Pour chaque question, sélectionne un MP3. Le fichier demeure dans le navigateur de cet appareil ; ajoute-le à nouveau si tu changes d’ordinateur ou de navigateur.
+2. Branche l’ordinateur administrateur à la sonorisation de la salle. Les joueurs et l’écran public se connectent au site en HTTPS et écoutent la musique dans la salle.
+3. Jusqu’à 80 joueurs rejoignent avec un pseudo et répondent depuis leur téléphone. Les réponses sont verrouillées côté base.
+4. Une question dure exactement 30 secondes. Une réponse correcte rapporte `arrondi(1 000 × temps restant / 30 000 ms)` points ; une réponse incorrecte ou absente rapporte 0. Le chronomètre et les scores utilisent exclusivement l’horloge PostgreSQL.
+5. La bonne réponse apparaît après l’échéance. L’administrateur peut afficher le classement, terminer la partie ou réinitialiser les scores.
 
-## Organiser une partie
+Le forfait Supabase gratuit annonce 200 connexions Realtime simultanées, ce qui couvre 80 joueurs et les écrans associés, sous réserve des quotas en vigueur. Un projet gratuit peu actif peut être mis en pause. Consulte [les limites Realtime](https://supabase.com/docs/guides/realtime/limits) et [la politique de mise en pause](https://supabase.com/docs/guides/platform/free-project-pausing) avant une partie importante.
 
-1. Connectez-vous à l'administration, créez une manche puis ajoutez une question, ses quatre réponses, la bonne réponse et un MP3 (15 Mio maximum).
-2. Ouvrez l'écran public, faites rejoindre les joueurs, puis sélectionnez une question et lancez-la.
-3. La question dure 30 secondes. Une réponse correcte rapporte de 1 000 à 0 point, proportionnellement au temps restant à sa réception par le serveur, arrondi à l'entier. Une réponse incorrecte ou absente rapporte 0 point. La première réponse est verrouillée.
-4. La bonne réponse et les points sont révélés automatiquement à la fin des 30 secondes. Le classement et le podium sont pilotés depuis la console. La réinitialisation remet les scores à zéro et permet de modifier les questions ou de les rejouer.
-
-Le navigateur peut demander d'activer le son sur chaque appareil. Les commandes de lecture de la console affectent tous les appareils ayant activé le son ; elles ne modifient pas le chronomètre. La latence réseau et le décodage peuvent introduire un léger décalage. Évitez les fichiers MP3 dont le nom ou les métadonnées révèlent la réponse.
-
-Les manches et fichiers MP3 sont conservés dans `server\data` ; les joueurs, scores et sessions sont en mémoire et disparaissent au redémarrage. Prévoir des sauvegardes de ce répertoire et surveiller son espace disque. L'application fonctionne sur une seule instance serveur.
-
-## Vérification et développement
-
-```powershell
-npm test
-npm run build
-```
-
-Les tests serveur comprennent 80 connexions simultanées. Pour le développement, lancer d'abord `npm start` avec `ADMIN_PASSWORD` et `$env:ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"`, puis `npm run dev` dans un second terminal. La configuration de sécurité, les limites et le contrat réseau sont décrits dans [server/README.md](server/README.md).
+Le MP3 est stocké localement dans le navigateur de la console (IndexedDB) et ne quitte pas l’appareil. Il faut donc que les participants soient dans la salle : cette version ne diffuse pas le son aux joueurs distants.
