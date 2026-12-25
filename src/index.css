@@ -1,0 +1,27 @@
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: dark; font-family: Inter, Arial, sans-serif; background: #0a0a0a; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; background: #0a0a0a; color: #fff; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+::selection { color: #0a0a0a; background: #fff; }
+input, textarea, select { color-scheme: dark; }
+@layer components {
+  .eyebrow { @apply text-[10px] font-semibold uppercase tracking-label text-muted; }
+  .panel { @apply border border-line bg-panel p-5 sm:p-6; }
+  .field { @apply min-h-11 w-full border border-line bg-canvas px-4 py-3 text-sm text-white placeholder:text-muted focus:border-white; }
+  .field-label { @apply mb-2 block text-[10px] font-semibold uppercase tracking-label text-muted; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
