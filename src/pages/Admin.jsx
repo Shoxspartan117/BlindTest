@@ -4,18 +4,16 @@ import { AudioPlayer, CircularTimer, Leaderboard, MinimalButton, MinimalModal } 
 import { Header, SectionHeading } from '../components/Layout'
 import { routePath } from '../lib/routes'
 
-const blankQuestion = () => ({ text: '', answers: ['', '', '', ''], correctIndex: 0, audio: '' })
+const blankQuestion = () => ({ id: crypto.randomUUID(), text: '', answers: ['', '', '', ''], correctIndex: 0, audio: '' })
 
-function QuestionEditor({ question, onClose, onSave, onUpload }) {
+function QuestionEditor({ question, onClose, onSave, onSelectAudio }) {
   const [form, setForm] = useState(question || blankQuestion())
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
-  async function upload(event) {
-    const file = event.target.files?.[0]
-    if (!file) return
+  async function selectAudio() {
     setUploading(true)
     setError('')
-    try { const audioFile = await onUpload(file); setForm(current => ({ ...current, audio: audioFile.name, audioFile })) }
+    try { const handle = await onSelectAudio(); if (handle) setForm(current => ({ ...current, audio: handle.name, audioHandle: handle })) }
     catch (err) { setError(err.message) }
     finally { setUploading(false) }
   }
@@ -23,14 +21,14 @@ function QuestionEditor({ question, onClose, onSave, onUpload }) {
     <form className="max-h-[70vh] space-y-4 overflow-y-auto pr-1" onSubmit={async event => { event.preventDefault(); setError(''); try { await onSave(form); onClose() } catch (err) { setError(err.message) } }}>
       <div><label className="field-label" htmlFor="question-text">Question</label><input id="question-text" className="field" value={form.text} onChange={event => setForm({ ...form, text: event.target.value })} maxLength={200} required /></div>
       {form.answers.map((answer, index) => <div key={index}><label className="field-label" htmlFor={`answer-${index}`}>Réponse {String.fromCharCode(65 + index)}</label><div className="flex items-center gap-3"><input id={`answer-${index}`} className="field" value={answer} maxLength={120} onChange={event => setForm({ ...form, answers: form.answers.map((item, i) => i === index ? event.target.value : item) })} required /><label className="flex min-h-11 shrink-0 items-center gap-2 text-xs"><input type="radio" name="correct" aria-label={`Réponse ${String.fromCharCode(65 + index)} correcte`} checked={form.correctIndex === index} onChange={() => setForm({ ...form, correctIndex: index })} /> Correcte</label></div></div>)}
-      <div><label className="field-label" htmlFor="audio-file">MP3 de cette console uniquement</label><input id="audio-file" type="file" accept=".mp3,audio/mpeg" className="field file:mr-3 file:border-0 file:bg-white file:px-3 file:py-1 file:text-xs file:text-black" onChange={upload} />{form.audio && <p className="mt-2 break-all text-xs text-muted">Audio conservé sur cet appareil : {form.audio}</p>}<p className="mt-2 text-xs leading-5 text-muted">Le morceau ne sera pas envoyé à Supabase. Diffusez-le dans la salle depuis la console administrateur.</p></div>
+      <div><p className="field-label">Fichier MP3 ou FLAC sur ce PC</p><button type="button" onClick={selectAudio} disabled={uploading} className="min-h-11 border border-line px-4 text-xs uppercase tracking-label hover:border-white disabled:opacity-50">Choisir un fichier</button>{form.audio && <p className="mt-2 break-all text-xs text-muted">Fichier sélectionné : {form.audio}</p>}<p className="mt-2 text-xs leading-5 text-muted">Le fichier reste sur le PC et n’est pas envoyé à Supabase. Chrome ou Edge peut vous demander d’autoriser à nouveau son accès.</p></div>
       {error && <p role="alert" className="text-sm">{error}</p>}
-      <MinimalButton selected className="w-full" disabled={uploading}>{uploading ? 'Import en cours…' : 'Enregistrer la question'}</MinimalButton>
+      <MinimalButton selected className="w-full" disabled={uploading}>{uploading ? 'Sélection en cours…' : 'Enregistrer la question'}</MinimalButton>
     </form>
   </MinimalModal>
 }
 
-export default function Admin({ connected, authorized, onLogin, onLogout, game, rounds, remaining, onAction, onSaveRound, onDeleteRound, onSaveQuestion, onDeleteQuestion, onUpload, audioEnabled, audioProgress, error, notice }) {
+export default function Admin({ connected, authorized, onLogin, onLogout, game, rounds, remaining, onAction, onSaveRound, onDeleteRound, onSaveQuestion, onDeleteQuestion, onSelectAudio, audioEnabled, audioProgress, error, notice }) {
   const [editing, setEditing] = useState(null)
   const [roundName, setRoundName] = useState('')
   const [roundError, setRoundError] = useState('')
@@ -58,6 +56,6 @@ export default function Admin({ connected, authorized, onLogin, onLogout, game, 
       </section>
       <section className="panel xl:col-span-2"><SectionHeading eyebrow="03 / Résultats" title="Classement en direct" /><Leaderboard entries={game.leaderboard} compact /></section>
     </div>
-    {editing && <QuestionEditor question={editing.question} onClose={() => setEditing(null)} onSave={form => onSaveQuestion(editing.roundId, form)} onUpload={onUpload} />}
+    {editing && <QuestionEditor question={editing.question} onClose={() => setEditing(null)} onSave={form => onSaveQuestion(editing.roundId, form)} onSelectAudio={onSelectAudio} />}
   </main></div>
 }

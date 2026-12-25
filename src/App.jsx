@@ -7,7 +7,7 @@ import {
   removeQuestion, removeRound, saveQuestion, submitAnswer,
 } from './lib/blindTestApi'
 import { currentRoute, routePath } from './lib/routes'
-import { deleteLocalTrack, getLocalTrack, listLocalTracks, saveLocalTrack, validateLocalTrack } from './lib/localTracks'
+import { deleteLocalTrack, listLocalTracks, readLocalTrack, saveLocalTrack, selectLocalTrack } from './lib/localTracks'
 import { supabase, supabaseConfigured } from './lib/supabase'
 import { Header } from './components/Layout'
 
@@ -29,7 +29,7 @@ export default function App() {
   const [connected, setConnected] = useState(false)
   const [realtimeReady, setRealtimeReady] = useState(false)
   const [userId, setUserId] = useState(null)
-  const [authorized, setAuthorized] = useState(false)
+  const [adminUserId, setAdminUserId] = useState(null)
   const [raw, setRaw] = useState(initialState)
   const [clockOffset, setClockOffset] = useState(0)
   const [now, setNow] = useState(Date.now())
@@ -44,6 +44,16 @@ export default function App() {
   const audioRef = useRef(null)
   const audioUrlRef = useRef(null)
   const audioStartedForQuestion = useRef(false)
+  const sessionUserId = useRef(null)
+  const authorized = Boolean(userId && adminUserId === userId)
+
+  const updateSessionUser = useCallback(id => {
+    if (sessionUserId.current !== id) {
+      sessionUserId.current = id
+      setAdminUserId(null)
+    }
+    setUserId(id)
+  }, [])
 
   const receiveState = useCallback((state, startTime = Date.now(), endTime = Date.now()) => {
     if (typeof state.serverNow === 'number') setClockOffset((startTime + endTime) / 2 - state.serverNow)
@@ -68,8 +78,7 @@ export default function App() {
     if (!supabaseConfigured) return undefined
     let active = true
     const { data: authSubscription } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUserId(session?.user?.id || null)
-      setAuthorized(false)
+      updateSessionUser(session?.user?.id || null)
     })
 
     async function initializeAuth() {
@@ -77,12 +86,12 @@ export default function App() {
       if (!active) return
       if (sessionError) throw sessionError
       if (data.session) {
-        setUserId(data.session.user.id)
+        updateSessionUser(data.session.user.id)
         return
       }
       const { data: anonymous, error: anonymousError } = await supabase.auth.signInAnonymously()
       if (anonymousError) throw anonymousError
-      if (active) setUserId(anonymous.user.id)
+      if (active) updateSessionUser(anonymous.user.id)
     }
 
     initializeAuth().catch(err => setError(friendlyAuthError(err)))
@@ -90,7 +99,7 @@ export default function App() {
       active = false
       authSubscription.subscription.unsubscribe()
     }
-  }, [])
+  }, [updateSessionUser])
 
   useEffect(() => {
     if (!userId) return undefined
@@ -147,19 +156,20 @@ export default function App() {
     if (!userId) return
     let active = true
     isAdmin()
-      .then(value => { if (active) setAuthorized(value) })
-      .catch(err => { if (active) setError(err.message) })
+      .then(value => { if (active && sessionUserId.current === userId) setAdminUserId(value ? userId : null) })
+      .catch(err => { if (active && sessionUserId.current === userId) setError(err.message) })
     return () => { active = false }
   }, [userId])
 
   const loadAdminRounds = useCallback(async () => {
     const [savedRounds, localTracks] = await Promise.all([loadRounds(), listLocalTracks()])
-    const trackNames = new Map(localTracks.map(track => [track.questionId, track.name]))
+    const tracks = new Map(localTracks.map(track => [track.questionId, track]))
     const hydrated = savedRounds.map(round => ({
       ...round,
       questions: round.questions.map(question => ({
         ...question,
-        audio: trackNames.get(question.id) || '',
+        audio: tracks.get(question.id)?.name || '',
+        localTrack: tracks.get(question.id) || null,
       })),
     }))
     setRounds(hydrated)
@@ -220,12 +230,9 @@ export default function App() {
   }, [])
 
   const playLocalTrack = useCallback(async question => {
-    const savedTrack = question?.id ? await getLocalTrack(question.id) : null
-    if (!savedTrack?.file) {
-      throw new Error('Ce MP3 est absent de cet appareil. Ajoutez-le à nouveau depuis la console administrateur.')
-    }
+    const file = await readLocalTrack(question?.localTrack)
     stopLocalAudio()
-    const url = URL.createObjectURL(savedTrack.file)
+    const url = URL.createObjectURL(file)
     audioUrlRef.current = url
     audioRef.current.src = url
     await audioRef.current.play()
@@ -267,14 +274,16 @@ export default function App() {
       setError(friendlyAuthError(loginError))
       return
     }
-    setUserId(data.user.id)
+    updateSessionUser(data.user.id)
     try {
-      if (!(await isAdmin())) {
+      const allowed = await isAdmin()
+      if (sessionUserId.current !== data.user.id) return
+      if (!allowed) {
         await supabase.auth.signOut()
         setError('Ce compte Supabase ne figure pas dans la liste des administrateurs.')
         return
       }
-      setAuthorized(true)
+      setAdminUserId(data.user.id)
     } catch (err) {
       setError(err.message)
     }
@@ -287,10 +296,10 @@ export default function App() {
       setError(friendlyAuthError(logoutError))
       return
     }
-    setAuthorized(false)
+    setAdminUserId(null)
     const { data, error: anonymousError } = await supabase.auth.signInAnonymously()
     if (anonymousError) setError(friendlyAuthError(anonymousError))
-    else setUserId(data.user.id)
+    else updateSessionUser(data.user.id)
   }
 
   async function saveRound(title) {
@@ -320,18 +329,18 @@ export default function App() {
     setError('')
     const round = rounds.find(item => item.id === roundId)
     const existing = round?.questions.find(question => question.id === form.id)
-    if (!form.audioFile && !form.audio) {
-      throw new Error('Ajoutez un fichier MP3 local avant d’enregistrer la question.')
+    if (!form.audioHandle && !form.audio) {
+      throw new Error('Sélectionnez un fichier MP3 ou FLAC avant d’enregistrer la question.')
     }
     const questionId = form.id || newId()
     const sortOrder = existing?.sortOrder ?? round?.questions.length ?? 0
     try {
-      const file = await saveQuestion(roundId, {
+      await saveQuestion(roundId, {
         ...form,
         id: questionId,
         sortOrder,
       })
-      if (file) await saveLocalTrack(questionId, file)
+      if (form.audioHandle) await saveLocalTrack(questionId, form.audioHandle)
       await loadAdminRounds()
     } catch (err) {
       setError(err.message)
@@ -408,7 +417,7 @@ export default function App() {
           onDeleteRound={deleteRound}
           onSaveQuestion={saveQuestionForRound}
           onDeleteQuestion={deleteQuestion}
-          onUpload={validateLocalTrack}
+          onSelectAudio={selectLocalTrack}
           audioEnabled={audioPlaying}
           audioProgress={audioProgress}
           error={error}
