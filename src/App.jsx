@@ -37,6 +37,7 @@ export default function App() {
   const [rounds, setRounds] = useState([])
   const [onlineIds, setOnlineIds] = useState(() => new Set())
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [audioPlaying, setAudioPlaying] = useState(false)
   const [audioProgress, setAudioProgress] = useState(0)
   const channelRef = useRef(null)
@@ -131,8 +132,14 @@ export default function App() {
   }, [userId, refresh])
 
   useEffect(() => {
-    if (!realtimeReady || page !== '' || !raw.player?.id) return
-    channelRef.current?.track({ playerId: raw.player.id })
+    if (!realtimeReady || page !== '') return
+    const channel = channelRef.current
+    if (!channel) return
+    const presence = raw.player?.id
+      ? channel.track({ playerId: raw.player.id })
+      : channel.untrack()
+    presence
+      .then(status => { if (status !== 'ok') throw new Error(status) })
       .catch(err => setError(`Présence temps réel indisponible : ${err.message}`))
   }, [realtimeReady, raw.player?.id])
 
@@ -345,6 +352,7 @@ export default function App() {
 
   async function action(kind, question) {
     setError('')
+    setNotice('')
     try {
       if (kind === 'play') {
         await playLocalTrack(question)
@@ -364,6 +372,7 @@ export default function App() {
         audioStartedForQuestion.current = true
       }
       await adminAction(kind, question?.id)
+      if (kind === 'reset') setNotice('Partie réinitialisée. Les joueurs peuvent rejoindre à nouveau.')
       await refresh()
     } catch (err) {
       if (kind === 'start') stopLocalAudio()
@@ -403,6 +412,7 @@ export default function App() {
           audioEnabled={audioPlaying}
           audioProgress={audioProgress}
           error={error}
+          notice={notice}
         />
       : page === 'public'
         ? <PublicScreen game={game} remaining={remaining} joinUrl={joinUrl} />
